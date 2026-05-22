@@ -2,12 +2,11 @@ import requests
 import time
 import schedule
 import random
-import xml.etree.ElementTree as ET
 
 TOKEN_TELEGRAM = "8993774989:AAEKgxBlXg69AfidFxSicm8_qs9aCwl6gKs"
 CANAL_ID = "-1003943768489"
 
-# Links já cadastrados manualmente
+# Links manuais como backup
 OFERTAS_MANUAIS = [
     "https://meli.la/2Yag5LS",
     "https://meli.la/26jbJF5",
@@ -73,42 +72,69 @@ OFERTAS_MANUAIS = [
     "https://meli.la/1EybigC",
 ]
 
-# Busca produtos automaticamente via RSS
-CATEGORIAS = [
-    "smartphone",
-    "notebook",
-    "fone de ouvido",
-    "smartwatch",
-    "televisao",
-    "geladeira",
-    "air fryer",
-    "perfume"
-]
+ofertas_automaticas = []
 
-produtos_automaticos = []
+def buscar_ofertas_promobit():
+    global ofertas_automaticas
+    try:
+        url = "https://api.promobit.com.br/v1/offers?limit=50&sort=hot"
+        headers = {"User-Agent": "Mozilla/5.0"}
+        r = requests.get(url, headers=headers, timeout=10)
+        if r.status_code == 200:
+            dados = r.json()
+            ofertas = dados.get("data", [])
+            novos = []
+            for o in ofertas:
+                link = o.get("url", "")
+                if "mercadolivre" in link or "meli" in link:
+                    novos.append({
+                        "nome": o.get("title", "Oferta imperdível"),
+                        "preco": o.get("price", 0),
+                        "link": link
+                    })
+            if novos:
+                ofertas_automaticas = novos
+                print(f"✅ {len(novos)} ofertas novas do Promobit!")
+                return True
+    except Exception as e:
+        print(f"Promobit erro: {e}")
 
-def buscar_produtos_automatico():
-    global produtos_automaticos
-    novos = []
-    for categoria in CATEGORIAS:
-        try:
-            url = f"https://lista.mercadolivre.com.br/{categoria.replace(' ', '-')}/_NoIndex_True#json"
-            headers = {"User-Agent": "Mozilla/5.0"}
-            r = requests.get(url, headers=headers, timeout=5)
-            if r.status_code == 200:
-                dados = r.json()
-                resultados = dados.get("results", [])
-                for item in resultados[:3]:
-                    link = item.get("permalink", "")
-                    if link and link not in novos:
-                        novos.append(link)
-        except:
-            pass
-    if novos:
-        produtos_automaticos = novos
-        print(f"🔄 {len(novos)} produtos novos encontrados automaticamente!")
-    else:
-        print("⚠️ Busca automática não retornou produtos, usando lista manual.")
+    # Tenta Pelando
+    try:
+        url = "https://www.pelando.com.br/api/graphql"
+        payload = {
+            "query": """
+            {
+              hotDeals(limit: 20) {
+                title
+                price
+                url
+              }
+            }
+            """
+        }
+        r = requests.post(url, json=payload, timeout=10)
+        if r.status_code == 200:
+            dados = r.json()
+            deals = dados.get("data", {}).get("hotDeals", [])
+            novos = []
+            for d in deals:
+                link = d.get("url", "")
+                if link:
+                    novos.append({
+                        "nome": d.get("title", "Oferta imperdível"),
+                        "preco": d.get("price", 0),
+                        "link": link
+                    })
+            if novos:
+                ofertas_automaticas = novos
+                print(f"✅ {len(novos)} ofertas novas do Pelando!")
+                return True
+    except Exception as e:
+        print(f"Pelando erro: {e}")
+
+    print("⚠️ Usando ofertas manuais!")
+    return False
 
 def enviar_mensagem(texto):
     url = f"https://api.telegram.org/bot{TOKEN_TELEGRAM}/sendMessage"
@@ -132,24 +158,29 @@ FRASES = [
 indice_atual = 0
 
 def postar_proxima_oferta():
-    global indice_atual, produtos_automaticos
+    global indice_atual, ofertas_automaticas
 
-    # Usa automáticos se disponível, senão usa manuais
-    lista = produtos_automaticos if produtos_automaticos else OFERTAS_MANUAIS
+    if ofertas_automaticas:
+        lista = ofertas_automaticas
+        oferta = lista[indice_atual % len(lista)]
+        nome = oferta["nome"]
+        preco = oferta["preco"]
+        link = oferta["link"]
+        preco_txt = f"R$ {preco:.2f}" if preco else "Preço especial!"
+        mensagem = f"{random.choice(FRASES)}\n\n🛒 *{nome}*\n\n💰 {preco_txt}\n\n👉 [COMPRAR AGORA]({link})\n\n#oferta #mercadolivre #promoção"
+    else:
+        lista = OFERTAS_MANUAIS
+        link = lista[indice_atual % len(lista)]
+        mensagem = f"{random.choice(FRASES)}\n\n👉 [CLIQUE AQUI PARA COMPRAR]({link})\n\n⚡ Corre que é por tempo limitado!\n\n#oferta #mercadolivre #promoção"
 
-    if indice_atual >= len(lista):
-        random.shuffle(lista)
-        indice_atual = 0
-        print("🔄 Lista reiniciada!")
-
-    link = lista[indice_atual]
-    frase = random.choice(FRASES)
-    mensagem = f"{frase}\n\n👉 [CLIQUE AQUI PARA COMPRAR]({link})\n\n⚡ Corre que é por tempo limitado!\n\n#oferta #mercadolivre #promoção"
     enviar_mensagem(mensagem)
-    print(f"✅ Oferta {indice_atual + 1}/{len(lista)} enviada!")
+    print(f"✅ Oferta {indice_atual + 1} enviada!")
     indice_atual += 1
 
-# Agendamento
+# Busca ofertas novas a cada 6 horas
+schedule.every(6).hours.do(buscar_ofertas_promobit)
+
+# Posta 8x por dia
 schedule.every().day.at("08:00").do(postar_proxima_oferta)
 schedule.every().day.at("10:00").do(postar_proxima_oferta)
 schedule.every().day.at("12:00").do(postar_proxima_oferta)
@@ -159,15 +190,12 @@ schedule.every().day.at("18:00").do(postar_proxima_oferta)
 schedule.every().day.at("20:00").do(postar_proxima_oferta)
 schedule.every().day.at("21:00").do(postar_proxima_oferta)
 
-# Busca novos produtos todo dia às 7h
-schedule.every().day.at("07:00").do(buscar_produtos_automatico)
-
-print(f"🤖 Bot iniciado com {len(OFERTAS_MANUAIS)} ofertas manuais!")
-print("🔄 Buscando produtos automaticamente todo dia às 07h!")
+print("🤖 Bot iniciado!")
+print("🔄 Buscando ofertas automaticamente a cada 6 horas!")
 print("📅 Postando 8x por dia!")
-print("⚠️ Deixe esse terminal aberto!")
 
-# Testa agora
+# Busca agora e posta primeira oferta
+buscar_ofertas_promobit()
 postar_proxima_oferta()
 
 while True:
